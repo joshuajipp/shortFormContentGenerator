@@ -11,10 +11,22 @@ A Python CLI application that generates short-form videos and uploads them to Yo
 
 ## Setup
 
-### 1. Install Dependencies
+### 1. Create Virtual Environment and Install Dependencies
 
 ```bash
+# Create virtual environment
+python3 -m venv venv
+
+# Activate it
+source venv/bin/activate
+
+# Install dependencies
 pip install -r requirements.txt
+```
+
+**Note:** Always activate the virtual environment before running commands:
+```bash
+source venv/bin/activate
 ```
 
 ### 2. Configure Environment Variables
@@ -99,7 +111,7 @@ To run on a schedule, add a cron job. Example for daily at 9 AM:
 crontab -e
 
 # Add line (adjust paths as needed):
-0 9 * * * cd /path/to/project && /path/to/python -m src.cli generate "Daily inspiration video"
+0 9 * * * cd /path/to/project && source venv/bin/activate && python -m src.cli generate "Daily inspiration video"
 ```
 
 ## Swapping the Video Generator
