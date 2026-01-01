@@ -19,7 +19,10 @@ from googleapiclient.http import MediaFileUpload
 
 
 # YouTube API scopes
-YOUTUBE_UPLOAD_SCOPE = ["https://www.googleapis.com/auth/youtube.upload"]
+YOUTUBE_UPLOAD_SCOPE = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube",  # Required for thumbnail upload
+]
 
 # Retry configuration for resumable uploads
 MAX_RETRIES = 10
@@ -138,6 +141,119 @@ def upload_video(
     )
     
     return _resumable_upload(request)
+
+
+def upload_thumbnail(
+    video_id: str,
+    thumbnail_path: Path,
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+) -> bool:
+    """Upload a custom thumbnail for a video.
+    
+    Note: Custom thumbnails require the channel to be verified.
+    
+    Args:
+        video_id: The YouTube video ID.
+        thumbnail_path: Path to the thumbnail image file.
+        client_id: YouTube OAuth client ID.
+        client_secret: YouTube OAuth client secret.
+        refresh_token: OAuth refresh token.
+        
+    Returns:
+        bool: True if thumbnail was uploaded successfully.
+        
+    Raises:
+        HttpError: If the upload fails.
+        FileNotFoundError: If the thumbnail file doesn't exist.
+    """
+    thumbnail_path = Path(thumbnail_path)
+    if not thumbnail_path.exists():
+        raise FileNotFoundError(f"Thumbnail file not found: {thumbnail_path}")
+    
+    # Convert PNG to JPEG for better YouTube compatibility
+    upload_path = thumbnail_path
+    if thumbnail_path.suffix.lower() == ".png":
+        try:
+            from PIL import Image
+            jpeg_path = thumbnail_path.with_suffix(".jpg")
+            
+            # Open PNG and convert to RGB (JPEG doesn't support alpha)
+            img = Image.open(thumbnail_path)
+            if img.mode in ('RGBA', 'LA', 'P'):
+                # Create white background for transparency
+                background = Image.new('RGB', img.size, (255, 255, 255))
+                if img.mode == 'P':
+                    img = img.convert('RGBA')
+                background.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
+                img = background
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+            
+            # Save as JPEG with high quality
+            img.save(jpeg_path, 'JPEG', quality=95)
+            upload_path = jpeg_path
+            print(f"  Converted PNG to JPEG for better compatibility")
+        except ImportError:
+            print(f"  Note: PIL not available, uploading PNG directly")
+        except Exception as e:
+            print(f"  Note: Could not convert to JPEG ({e}), uploading PNG")
+    
+    # Build credentials from refresh token
+    credentials = Credentials(
+        token=None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=client_secret,
+        scopes=YOUTUBE_UPLOAD_SCOPE,
+    )
+    
+    # Build the YouTube API client
+    youtube = build("youtube", "v3", credentials=credentials)
+    
+    # Determine mime type based on file extension
+    ext = upload_path.suffix.lower()
+    mime_types = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".gif": "image/gif",
+    }
+    mime_type = mime_types.get(ext, "image/jpeg")
+    
+    # Create media upload for thumbnail
+    media = MediaFileUpload(
+        str(upload_path),
+        mimetype=mime_type,
+        resumable=False,
+    )
+    
+    try:
+        # Upload the thumbnail
+        response = youtube.thumbnails().set(
+            videoId=video_id,
+            media_body=media,
+        ).execute()
+        
+        print(f"  ✅ Thumbnail uploaded for video {video_id}")
+        if response.get('items'):
+            print(f"  Thumbnail URL: {response['items'][0].get('default', {}).get('url', 'N/A')}")
+        return True
+        
+    except HttpError as e:
+        error_content = e.content.decode() if hasattr(e, 'content') else str(e)
+        if e.resp.status == 403:
+            print(f"  ⚠️ Thumbnail upload failed (403 Forbidden)")
+            print(f"  This usually means:")
+            print(f"    - Your channel is not verified for custom thumbnails")
+            print(f"    - Or the video is still processing")
+            print(f"  Error details: {error_content}")
+        else:
+            print(f"  ⚠️ Thumbnail upload failed (HTTP {e.resp.status})")
+            print(f"  Error details: {error_content}")
+        return False
 
 
 def _resumable_upload(request) -> str:

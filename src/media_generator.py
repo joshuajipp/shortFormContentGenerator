@@ -1,187 +1,167 @@
-"""Placeholder video generator module.
+"""Video generation using Veo 3.1.
 
-This module creates a simple placeholder video with text overlay.
-It's designed to be easily swapped with a real video generation API 
-(like Google's Veo/Vertex AI) later.
+This module generates videos using Google's Veo 3.1 model via the Gemini API.
+Based on: https://ai.google.dev/gemini-api/docs/video
 """
 
-import tempfile
+import base64
+import time
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
-from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import ImageClip, concatenate_videoclips, ColorClip, CompositeVideoClip
-import numpy as np
+from google import genai
+from google.genai import types
 
 
-def generate_placeholder_video(
+def _detect_mime_type(image_bytes: bytes) -> str:
+    """Detect the MIME type of an image from its bytes."""
+    # Check magic bytes for common image formats
+    if image_bytes[:8] == b'\x89PNG\r\n\x1a\n':
+        return "image/png"
+    elif image_bytes[:2] == b'\xff\xd8':
+        return "image/jpeg"
+    elif image_bytes[:6] in (b'GIF87a', b'GIF89a'):
+        return "image/gif"
+    elif image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
+        return "image/webp"
+    else:
+        # Default to PNG
+        return "image/png"
+
+
+def generate_video(
     prompt: str,
+    api_key: str,
     output_path: Union[str, Path],
-    duration: int = 5,
-    width: int = 1080,
-    height: int = 1920,  # Portrait for shorts
-    fps: int = 30,
+    first_frame_image: Optional[bytes] = None,
 ) -> Path:
-    """Generate a placeholder video with the prompt displayed as text.
-    
-    This is a stub implementation that creates a simple video with
-    gradient background and text. Replace this function's internals
-    with actual video generation API calls (e.g., Vertex AI Veo).
+    """Generate a video using Veo 3.1.
     
     Args:
-        prompt: The creative prompt (displayed on video as placeholder).
+        prompt: The video generation prompt.
+        api_key: Google Gemini API key.
         output_path: Where to save the generated video.
-        duration: Video duration in seconds.
-        width: Video width in pixels.
-        height: Video height in pixels.
-        fps: Frames per second.
+        first_frame_image: Optional image bytes to use as the first frame.
         
     Returns:
         Path: The path to the generated video file.
+        
+    Raises:
+        Exception: If video generation fails.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     
-    # Create gradient background frame
-    frame = _create_gradient_frame(width, height, prompt)
+    client = genai.Client(api_key=api_key)
     
-    # Create video clip from the frame
-    clip = ImageClip(frame).set_duration(duration)
+    print(f"\n🎬 Generating video with Veo 3.1...")
+    print(f"  Prompt: {prompt[:100]}...")
+    print(f"  Aspect ratio: 9:16 (vertical for YouTube Shorts)")
     
-    # Add a subtle zoom effect for visual interest
-    clip = clip.resize(lambda t: 1 + 0.02 * t)  # Slow zoom in
-    
-    # Ensure final size matches target
-    clip = clip.resize((width, height))
-    
-    # Write video file
-    clip.write_videofile(
-        str(output_path),
-        fps=fps,
-        codec="libx264",
-        audio=False,
-        logger=None,  # Suppress moviepy output
+    # Config for vertical video (YouTube Shorts)
+    video_config = types.GenerateVideosConfig(
+        aspect_ratio="9:16",  # Vertical for YouTube Shorts
     )
     
-    clip.close()
+    # Build the request based on whether we have a first frame image
+    if first_frame_image:
+        print("  Using provided image as first frame")
+        # Detect mime type
+        mime_type = _detect_mime_type(first_frame_image)
+        print(f"  Image MIME type: {mime_type}")
+        
+        # Image-to-video generation - pass image with mime_type
+        operation = client.models.generate_videos(
+            model="veo-3.1-generate-preview",
+            prompt=prompt,
+            image=types.Image(
+                image_bytes=first_frame_image,
+                mime_type=mime_type,
+            ),
+            config=video_config,
+        )
+    else:
+        # Text-to-video generation
+        operation = client.models.generate_videos(
+            model="veo-3.1-generate-preview",
+            prompt=prompt,
+            config=video_config,
+        )
+    
+    # Poll the operation status until the video is ready
+    # Veo can take 11 seconds to 6 minutes
+    print("  ⏳ Waiting for video generation (this may take 1-6 minutes)...")
+    poll_count = 0
+    while not operation.done:
+        poll_count += 1
+        elapsed = poll_count * 10
+        print(f"    Still generating... ({elapsed}s elapsed)")
+        time.sleep(10)
+        operation = client.operations.get(operation)
+    
+    # Check for errors
+    if hasattr(operation, 'error') and operation.error:
+        raise Exception(f"Video generation failed: {operation.error}")
+    
+    # Download the generated video
+    print("  📥 Downloading generated video...")
+    generated_video = operation.response.generated_videos[0]
+    client.files.download(file=generated_video.video)
+    
+    # Save the video
+    generated_video.video.save(str(output_path))
+    print(f"  ✅ Video saved to: {output_path}")
     
     return output_path
 
 
-def _create_gradient_frame(width: int, height: int, text: str) -> np.ndarray:
-    """Create a frame with gradient background and centered text.
+def generate_video_text_only(
+    prompt: str,
+    api_key: str,
+    output_path: Union[str, Path],
+) -> Path:
+    """Generate a video from text prompt only (no first frame image).
+    
+    Convenience wrapper for text-to-video generation.
     
     Args:
-        width: Frame width.
-        height: Frame height.
-        text: Text to display on the frame.
+        prompt: The video generation prompt.
+        api_key: Google Gemini API key.
+        output_path: Where to save the generated video.
         
     Returns:
-        numpy array representing the frame (RGB).
+        Path: The path to the generated video file.
     """
-    # Create gradient background (dark purple to dark blue)
-    img = Image.new("RGB", (width, height))
-    pixels = img.load()
-    
-    # Gradient colors
-    top_color = (45, 20, 80)      # Dark purple
-    bottom_color = (20, 40, 80)   # Dark blue
-    
-    for y in range(height):
-        ratio = y / height
-        r = int(top_color[0] * (1 - ratio) + bottom_color[0] * ratio)
-        g = int(top_color[1] * (1 - ratio) + bottom_color[1] * ratio)
-        b = int(top_color[2] * (1 - ratio) + bottom_color[2] * ratio)
-        for x in range(width):
-            pixels[x, y] = (r, g, b)
-    
-    # Add text overlay
-    draw = ImageDraw.Draw(img)
-    
-    # Try to use a nice font, fall back to default
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 48)
-    except (OSError, IOError):
-        try:
-            font = ImageFont.truetype("arial.ttf", 48)
-        except (OSError, IOError):
-            font = ImageFont.load_default()
-    
-    # Wrap text to fit width
-    wrapped_text = _wrap_text(text, font, width - 100, draw)
-    
-    # Calculate text position (centered)
-    bbox = draw.multiline_textbbox((0, 0), wrapped_text, font=font)
-    text_width = bbox[2] - bbox[0]
-    text_height = bbox[3] - bbox[1]
-    
-    x = (width - text_width) // 2
-    y = (height - text_height) // 2
-    
-    # Draw text with shadow for better visibility
-    shadow_offset = 3
-    draw.multiline_text(
-        (x + shadow_offset, y + shadow_offset),
-        wrapped_text,
-        font=font,
-        fill=(0, 0, 0, 128),
-        align="center",
+    return generate_video(
+        prompt=prompt,
+        api_key=api_key,
+        output_path=output_path,
+        first_frame_image=None,
     )
-    draw.multiline_text(
-        (x, y),
-        wrapped_text,
-        font=font,
-        fill=(255, 255, 255),
-        align="center",
-    )
-    
-    # Add "PLACEHOLDER" watermark at bottom
-    try:
-        small_font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 24)
-    except (OSError, IOError):
-        small_font = font
-    
-    watermark = "PLACEHOLDER VIDEO"
-    wm_bbox = draw.textbbox((0, 0), watermark, font=small_font)
-    wm_width = wm_bbox[2] - wm_bbox[0]
-    draw.text(
-        ((width - wm_width) // 2, height - 80),
-        watermark,
-        font=small_font,
-        fill=(255, 255, 255, 100),
-    )
-    
-    return np.array(img)
 
 
-def _wrap_text(text: str, font, max_width: int, draw: ImageDraw.Draw) -> str:
-    """Wrap text to fit within a maximum width.
+def generate_video_with_image(
+    prompt: str,
+    api_key: str,
+    output_path: Union[str, Path],
+    first_frame_image: bytes,
+) -> Path:
+    """Generate a video using an image as the first frame.
+    
+    Convenience wrapper for image-to-video generation.
     
     Args:
-        text: Text to wrap.
-        font: PIL font object.
-        max_width: Maximum width in pixels.
-        draw: ImageDraw object for measuring text.
+        prompt: The video generation prompt.
+        api_key: Google Gemini API key.
+        output_path: Where to save the generated video.
+        first_frame_image: Image bytes to use as the first frame.
         
     Returns:
-        Wrapped text with newlines.
+        Path: The path to the generated video file.
     """
-    words = text.split()
-    lines = []
-    current_line = []
-    
-    for word in words:
-        test_line = " ".join(current_line + [word])
-        bbox = draw.textbbox((0, 0), test_line, font=font)
-        if bbox[2] - bbox[0] <= max_width:
-            current_line.append(word)
-        else:
-            if current_line:
-                lines.append(" ".join(current_line))
-            current_line = [word]
-    
-    if current_line:
-        lines.append(" ".join(current_line))
-    
-    return "\n".join(lines)
-
+    return generate_video(
+        prompt=prompt,
+        api_key=api_key,
+        output_path=output_path,
+        first_frame_image=first_frame_image,
+    )
